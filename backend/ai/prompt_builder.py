@@ -108,3 +108,38 @@ def build_initial_prompt(
         joined_terms = joined_terms[:420].rsplit(",", 1)[0]
 
     return f"{prefix} {joined_terms}."
+
+
+def build_highlight_prompt(
+    sentences,
+    max_clips: int = 5,
+    target_duration: float = 90.0,
+) -> str:
+    """Tạo prompt yêu cầu LLM chọn các cụm câu đắt giá nhất để dựng video Highlight."""
+    lines: List[str] = []
+    for sent in sentences:
+        if isinstance(sent, dict):
+            sid = str(sent.get("id", "")).strip()
+            start = float(sent.get("start", 0.0) or 0.0)
+            end = float(sent.get("end", 0.0) or 0.0)
+            text = str(sent.get("text", "")).strip()
+        else:
+            sid = str(getattr(sent, "id", "")).strip()
+            start = float(getattr(sent, "start", 0.0) or 0.0)
+            end = float(getattr(sent, "end", 0.0) or 0.0)
+            text = str(getattr(sent, "text", "")).strip()
+        if sid and text:
+            lines.append(f"[{sid}] ({start:.1f}s-{end:.1f}s) {text}")
+
+    transcript_block = "\n".join(lines)
+    return (
+        "Bạn là biên tập viên video chuyên nghiệp. Hãy đọc transcript sau và chọn ra tối đa "
+        f"{max_clips} đoạn nổi bật, đắt giá nhất (tổng thời lượng mục tiêu khoảng {int(target_duration)} giây, "
+        "mỗi đoạn dài từ 8 đến 55 giây).\n"
+        "QUY TẮC BẮT BUỘC:\n"
+        "- Chỉ dùng đúng mã câu start_id và end_id có trong transcript (ví dụ S0001, S0005), tuyệt đối không bịa mã mới.\n"
+        "- Ưu tiên các ý chốt, ví dụ hay, điểm nhấn cao trào hoặc kiến thức cốt lõi.\n"
+        "- Trả về DUY NHẤT một mảng JSON hợp lệ, không kèm giải thích ngoài JSON.\n"
+        'Định dạng: [{"start_id":"S0001","end_id":"S0003","title":"Tiêu đề ngắn gọn","reason":"Lý do chọn","score":90}]\n\n'
+        f"TRANSCRIPT:\n{transcript_block}\n"
+    )
