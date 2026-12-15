@@ -1,7 +1,7 @@
-import type { SegmentsData, Segment, TranscriptData } from "@/types";
-import { API_BASE, apiFetch, requestAuthTicket } from "./http.ts";
+import type { SegmentsData, Segment, TranscriptData, VideoHighlight } from "@/types";
+import { API_BASE, BACKEND_ORIGIN, apiFetch, requestAuthTicket } from "./http.ts";
 
-export { API_BASE };
+export { API_BASE, BACKEND_ORIGIN };
 
 export interface ApiResponse<T> {
   data?: T;
@@ -1036,4 +1036,134 @@ export async function saveSegments(
       source: "fallback",
     };
   }
+}
+
+export interface HighlightsResponse {
+  videoId: number;
+  highlights: VideoHighlight[];
+}
+
+export interface ExportHighlightReelResponse {
+  status: string;
+  videoId: number;
+  clipCount: number;
+  totalDurationSec: number;
+  fileName: string;
+  outputPath?: string;
+  fileSizeBytes?: number;
+}
+
+export function buildVideoHighlightsUrl(videoId: number | string): string {
+  return `${BACKEND_ORIGIN}/api/v1/videos/${videoId}/highlights`;
+}
+
+async function requestHighlightJson<T>(
+  url: string,
+  init: RequestInit,
+  fallbackError: string
+): Promise<ApiResponse<T>> {
+  try {
+    const res = await apiFetch(url, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init.headers || {}),
+      },
+    });
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      return {
+        error: errBody.message || errBody.error || `HTTP ${res.status}: ${res.statusText}`,
+        source: "fallback",
+        status: res.status,
+      };
+    }
+    const data = (await res.json()) as T;
+    return { data, source: "api", status: res.status };
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : fallbackError,
+      source: "fallback",
+    };
+  }
+}
+
+export function fetchHighlights(videoId: number): Promise<ApiResponse<HighlightsResponse>> {
+  return requestHighlightJson<HighlightsResponse>(
+    buildVideoHighlightsUrl(videoId),
+    { method: "GET", cache: "no-store" },
+    "Không thể tải danh sách Highlight"
+  );
+}
+
+export function generateHighlights(
+  videoId: number,
+  options?: { maxClips?: number; targetDurationSec?: number }
+): Promise<ApiResponse<HighlightsResponse>> {
+  return requestHighlightJson<HighlightsResponse>(
+    `${buildVideoHighlightsUrl(videoId)}/generate`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        maxClips: options?.maxClips ?? 5,
+        targetDurationSec: options?.targetDurationSec ?? 90,
+      }),
+    },
+    "Không thể tạo AI Highlight"
+  );
+}
+
+export function createHighlight(
+  videoId: number,
+  payload: {
+    title: string;
+    reason?: string;
+    startSec: number;
+    endSec: number;
+    startId?: string;
+    endId?: string;
+  }
+): Promise<ApiResponse<VideoHighlight>> {
+  return requestHighlightJson<VideoHighlight>(
+    buildVideoHighlightsUrl(videoId),
+    { method: "POST", body: JSON.stringify(payload) },
+    "Không thể thêm Highlight"
+  );
+}
+
+export function updateHighlight(
+  videoId: number,
+  highlightId: number,
+  patch: { selected?: boolean; title?: string; startSec?: number; endSec?: number }
+): Promise<ApiResponse<VideoHighlight>> {
+  return requestHighlightJson<VideoHighlight>(
+    `${buildVideoHighlightsUrl(videoId)}/${highlightId}`,
+    { method: "PATCH", body: JSON.stringify(patch) },
+    "Không thể cập nhật Highlight"
+  );
+}
+
+export function deleteHighlight(
+  videoId: number,
+  highlightId: number
+): Promise<ApiResponse<{ status: string; id: number }>> {
+  return requestHighlightJson<{ status: string; id: number }>(
+    `${buildVideoHighlightsUrl(videoId)}/${highlightId}`,
+    { method: "DELETE" },
+    "Không thể xóa Highlight"
+  );
+}
+
+export function exportHighlightReel(
+  videoId: number,
+  outputName?: string
+): Promise<ApiResponse<ExportHighlightReelResponse>> {
+  return requestHighlightJson<ExportHighlightReelResponse>(
+    `${buildVideoHighlightsUrl(videoId)}/export`,
+    {
+      method: "POST",
+      body: JSON.stringify({ outputName: outputName || "highlight_reel.mp4" }),
+    },
+    "Không thể xuất video Highlight Reel"
+  );
 }

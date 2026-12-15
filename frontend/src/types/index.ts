@@ -94,3 +94,17 @@ export interface VideoLibraryItem {
   transcript?: TranscriptData;
 }
 
+export interface VideoHighlight {
+  id: number;
+  videoId: number;
+  title: string;
+  reason: string;
+  score: number;
+  startId?: string | null;
+  endId?: string | null;
+  startSec: number;
+  endSec: number;
+  source: "AI" | "USER";
+  selected: boolean;
+}
+
