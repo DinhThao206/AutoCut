@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { Segment, TranscriptData, JoinedVideoClip } from "@/types";
+import { Segment, TranscriptData, JoinedVideoClip, VideoHighlight } from "@/types";
 import { formatTime, slugify, splitSegment } from "@/lib/utils";
 import { computeScrubTime } from "@/lib/playbackSync";
 import {
@@ -31,6 +31,7 @@ import {
   Combine,
   Loader2,
   X,
+  Sparkles,
 } from "lucide-react";
 
 interface StudioTimelineProps {
@@ -47,7 +48,9 @@ interface StudioTimelineProps {
   isMuted?: boolean;
   isMergingSelectedClips?: boolean;
   checkedSegmentIds?: string[];
+  highlights?: VideoHighlight[];
   onCheckedSegmentIdsChange?: (ids: string[]) => void;
+  onOpenHighlights?: () => void;
   onUndo?: () => void;
   onRedo?: () => void;
   onTogglePlay?: () => void;
@@ -71,7 +74,9 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
   joinedVideos = [],
   isMergingSelectedClips = false,
   checkedSegmentIds: controlledCheckedIds,
+  highlights = [],
   onCheckedSegmentIdsChange,
+  onOpenHighlights,
   onUndo,
   onRedo,
   onTogglePlay,
@@ -528,6 +533,17 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
+            {onOpenHighlights && (
+              <button
+                type="button"
+                onClick={onOpenHighlights}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 dark:border-amber-700/70 dark:bg-amber-950/30 dark:text-amber-300 transition cursor-pointer"
+                title="Mở bảng AI Highlight Reel"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Highlight{highlights.length > 0 ? ` (${highlights.filter((h) => h.selected).length})` : ""}</span>
+              </button>
+            )}
           </div>
 
           <div className="w-[1px] h-4 bg-slate-200 mx-1" />
@@ -746,6 +762,30 @@ export const StudioTimeline: React.FC<StudioTimelineProps> = ({
 
           {/* Track 1: Nội dung (Segment Clips in Lavender/Indigo Pastel or Emerald for Appended) */}
           <div className="h-20 relative w-full flex items-center">
+            {/* Marker vàng hiển thị các đoạn AI Highlight đang được chọn */}
+            {highlights
+              .filter((hl) => hl.selected)
+              .map((hl) => {
+                const leftPct = (hl.startSec / Math.max(1, totalDuration)) * 100;
+                const widthPct = Math.max(
+                  0.6,
+                  Math.min(100 - leftPct, ((hl.endSec - hl.startSec) / Math.max(1, totalDuration)) * 100)
+                );
+                return (
+                  <button
+                    key={`hl_marker_${hl.id}`}
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSeek(hl.startSec);
+                    }}
+                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                    className="absolute top-0 h-2 rounded-full bg-amber-400 hover:bg-amber-300 border border-amber-600/80 z-20 cursor-pointer shadow-xs transition"
+                    title={`Highlight (${hl.score}đ): ${hl.title} (${formatTime(hl.startSec)} ➔ ${formatTime(hl.endSec)})`}
+                  />
+                );
+              })}
             {/* Hiển thị trực quan các đoạn đã xóa (Tự động bỏ qua khi phát) */}
             {deletedGaps.map((gap, gIdx) => (
               <div

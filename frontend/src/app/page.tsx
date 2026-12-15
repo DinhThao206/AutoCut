@@ -4,7 +4,7 @@ export const dynamic = "force-dynamic";
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { SegmentsData, Segment, Sentence, TranscriptData, User, JoinedVideoClip } from "@/types";
+import { SegmentsData, Segment, Sentence, TranscriptData, User, JoinedVideoClip, VideoHighlight } from "@/types";
 import { ensureAuthenticated, getCurrentUser } from "@/lib/auth";
 import {
   fetchConfig,
@@ -17,6 +17,11 @@ import {
   mergeSelectedClipsBackend,
   deleteExportDirectory,
   uploadVideoFile,
+  fetchHighlights,
+  generateHighlights,
+  updateHighlight,
+  deleteHighlight,
+  exportHighlightReel,
   API_BASE,
 } from "@/lib/api";
 import {
@@ -42,6 +47,7 @@ import { SegmentDetailModal } from "@/components/SegmentDetailModal";
 import { ReviewTable } from "@/components/ReviewTable";
 import { StatsCards } from "@/components/StatsCards";
 import { TranscriptDrawer } from "@/components/TranscriptDrawer";
+import { HighlightPanel } from "@/components/HighlightPanel";
 import { AddVideoModal, NewVideoData } from "@/components/AddVideoModal";
 import { VideoLibraryDrawer } from "@/components/VideoLibraryDrawer";
 import {
@@ -252,6 +258,10 @@ export default function Home() {
   const [activeSegmentId, setActiveSegmentId] = useState<string | undefined>("seg_01");
   const [isRendering, setIsRendering] = useState<boolean>(false);
   const [isTranscriptOpen, setIsTranscriptOpen] = useState<boolean>(false);
+  const [highlights, setHighlights] = useState<VideoHighlight[]>([]);
+  const [isHighlightPanelOpen, setIsHighlightPanelOpen] = useState<boolean>(false);
+  const [isGeneratingHighlights, setIsGeneratingHighlights] = useState<boolean>(false);
+  const [isExportingHighlights, setIsExportingHighlights] = useState<boolean>(false);
   const [isAddVideoOpen, setIsAddVideoOpen] = useState<boolean>(false);
   const [externalVideoUrl, setExternalVideoUrl] = useState<string | null>("/videos/Bai08_Ep_kieu_du_lieu.mp4");
   const [currentVideoHash, setCurrentVideoHash] = useState<string>("");
@@ -742,6 +752,83 @@ export default function Home() {
     downloadAnchor.remove();
     showToast("success", "Đã xuất file segments.json thành công!");
   };
+
+  const handleExportHighlightReel = useCallback(async () => {
+    if (!currentVideoId || isExportingHighlights) return;
+    setIsExportingHighlights(true);
+    showToast("info", "Đang cắt và ghép các đoạn Highlight đã chọn...");
+    try {
+      const res = await exportHighlightReel(currentVideoId);
+      if (res.source === "api" && res.data) {
+        showToast(
+          "success",
+          `Đã xuất Highlight Reel (${res.data.clipCount} đoạn, ${res.data.fileName}) thành công!`
+        );
+      } else {
+        showToast("error", res.error || "Không thể xuất video Highlight Reel.");
+      }
+    } finally {
+      setIsExportingHighlights(false);
+    }
+  }, [currentVideoId, isExportingHighlights, showToast]);
+
+  const handleGenerateHighlights = useCallback(async () => {
+    if (!currentVideoId || isGeneratingHighlights) return;
+    setIsGeneratingHighlights(true);
+    try {
+      const res = await generateHighlights(currentVideoId);
+      if (res.source === "api" && res.data) {
+        setHighlights(res.data.highlights);
+        showToast("success", `Đã tạo ${res.data.highlights.length} đoạn Highlight AI.`);
+      } else {
+        showToast("error", res.error || "Không thể tạo AI Highlight.");
+      }
+    } finally {
+      setIsGeneratingHighlights(false);
+    }
+  }, [currentVideoId, isGeneratingHighlights, showToast]);
+
+  const handleToggleHighlightSelected = useCallback(
+    async (highlightId: number, nextSelected: boolean) => {
+      if (!currentVideoId) return;
+      const res = await updateHighlight(currentVideoId, highlightId, { selected: nextSelected });
+      if (res.source === "api" && res.data) {
+        setHighlights((prev) => prev.map((h) => (h.id === highlightId ? res.data! : h)));
+      } else {
+        showToast("error", res.error || "Không thể cập nhật lựa chọn Highlight.");
+      }
+    },
+    [currentVideoId, showToast]
+  );
+
+  const handleDeleteHighlight = useCallback(
+    async (highlightId: number) => {
+      if (!currentVideoId) return;
+      const res = await deleteHighlight(currentVideoId, highlightId);
+      if (res.source === "api") {
+        setHighlights((prev) => prev.filter((h) => h.id !== highlightId));
+      } else {
+        showToast("error", res.error || "Không thể xóa Highlight.");
+      }
+    },
+    [currentVideoId, showToast]
+  );
+
+  useEffect(() => {
+    if (!currentVideoId) {
+      setHighlights([]);
+      return;
+    }
+    let cancelled = false;
+    fetchHighlights(currentVideoId).then((res) => {
+      if (!cancelled && res.source === "api" && res.data) {
+        setHighlights(res.data.highlights);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentVideoId]);
 
   const handleSaveProject = useCallback(async () => {
     if (isSaving) return;
@@ -2413,7 +2500,9 @@ export default function Home() {
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
         checkedSegmentIds={validCheckedTimelineIds}
+        highlights={highlights}
         onCheckedSegmentIdsChange={setCheckedTimelineIds}
+        onOpenHighlights={() => setIsHighlightPanelOpen(true)}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onTogglePlay={() => setIsPlaying(!isPlaying)}
@@ -2458,6 +2547,20 @@ export default function Home() {
           );
           if (found) setActiveSegmentId(found.id);
         }}
+      />
+
+      <HighlightPanel
+        isOpen={isHighlightPanelOpen}
+        videoId={currentVideoId}
+        highlights={highlights}
+        isGenerating={isGeneratingHighlights}
+        isExporting={isExportingHighlights}
+        onClose={() => setIsHighlightPanelOpen(false)}
+        onGenerate={handleGenerateHighlights}
+        onToggleSelected={handleToggleHighlightSelected}
+        onDelete={handleDeleteHighlight}
+        onSeek={(timeSec) => handleSeek(timeSec)}
+        onExportReel={handleExportHighlightReel}
       />
 
       {/* Add External Video Modal (URL or File Upload) */}
