@@ -6,6 +6,12 @@ import com.autocut.entity.VideoHighlightEntity;
 import com.autocut.repository.TranscriptRepository;
 import com.autocut.repository.VideoHighlightRepository;
 import com.autocut.repository.VideoRepository;
+import com.autocut.video.ConcatResult;
+import com.autocut.video.CutResult;
+import com.autocut.video.ErrorCode;
+import com.autocut.video.PathOutsideRootException;
+import com.autocut.video.VideoConcat;
+import com.autocut.video.VideoCutter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +21,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +42,10 @@ class HighlightServiceTest {
     private TranscriptRepository transcriptRepository;
     @Mock
     private ConfigService configService;
+    @Mock
+    private VideoCutter videoCutter;
+    @Mock
+    private VideoConcat videoConcat;
 
     private HighlightService service;
     private List<Map<String, Object>> stubAiResults;
@@ -46,7 +58,9 @@ class HighlightServiceTest {
                 videoRepository,
                 transcriptRepository,
                 configService,
-                new ObjectMapper()
+                new ObjectMapper(),
+                videoCutter,
+                videoConcat
         ) {
             @Override
             protected List<Map<String, Object>> invokePythonHighlightCli(
@@ -160,5 +174,87 @@ class HighlightServiceTest {
 
         Assertions.assertEquals(404, ex.getStatus().value());
         Assertions.assertEquals("HIGHLIGHT_NOT_FOUND", ex.getCode());
+    }
+
+    @Test
+    void exportHighlightReel_throws400WhenNoHighlightSelected() {
+        VideoEntity video = new VideoEntity("demo.mp4", "h1", "UPLOADED", 1000L);
+        video.setId(42L);
+        when(videoRepository.findById(42L)).thenReturn(Optional.of(video));
+        when(videoHighlightRepository.findByVideoIdAndSelectedTrueOrderByStartSecAsc(42L)).thenReturn(List.of());
+
+        HighlightService.HighlightApiException ex = Assertions.assertThrows(
+                HighlightService.HighlightApiException.class,
+                () -> service.exportHighlightReel(42L, "reel.mp4")
+        );
+
+        Assertions.assertEquals(400, ex.getStatus().value());
+        Assertions.assertEquals("NO_HIGHLIGHTS_SELECTED", ex.getCode());
+    }
+
+    @Test
+    void exportHighlightReel_rejectsPathTraversalOutputName() throws Exception {
+        Path tempSrc = Files.createTempFile("hl_src_", ".mp4");
+        try {
+            VideoEntity video = new VideoEntity("demo.mp4", "h2", "UPLOADED", 1000L);
+            video.setId(42L);
+            video.setFilePath(tempSrc.toAbsolutePath().toString());
+            when(videoRepository.findById(42L)).thenReturn(Optional.of(video));
+            when(videoHighlightRepository.findByVideoIdAndSelectedTrueOrderByStartSecAsc(42L)).thenReturn(List.of(
+                    new VideoHighlightEntity(42L, "Clip 1", "", 90, "S0001", "S0002", 5.0, 20.0, "AI", true)
+            ));
+
+            Assertions.assertThrows(
+                    PathOutsideRootException.class,
+                    () -> service.exportHighlightReel(42L, "../evil.mp4")
+            );
+        } finally {
+            Files.deleteIfExists(tempSrc);
+        }
+    }
+
+    @Test
+    void exportHighlightReel_cutsSelectedClipsInOrderAndConcats() throws Exception {
+        Path tempSrc = Files.createTempFile("hl_src_ok_", ".mp4");
+        try {
+            VideoEntity video = new VideoEntity("demo.mp4", "h3", "UPLOADED", 2000L);
+            video.setId(42L);
+            video.setFilePath(tempSrc.toAbsolutePath().toString());
+            when(videoRepository.findById(42L)).thenReturn(Optional.of(video));
+
+            VideoHighlightEntity c1 = new VideoHighlightEntity(42L, "Clip 1", "", 90, "S0001", "S0002", 5.0, 20.0, "AI", true);
+            VideoHighlightEntity c2 = new VideoHighlightEntity(42L, "Clip 2", "", 85, "S0005", "S0006", 40.0, 55.0, "USER", true);
+            when(videoHighlightRepository.findByVideoIdAndSelectedTrueOrderByStartSecAsc(42L))
+                    .thenReturn(List.of(c1, c2));
+
+            when(videoCutter.cut(any(File.class), any(File.class), anyDouble(), anyDouble()))
+                    .thenAnswer(inv -> {
+                        File out = inv.getArgument(1);
+                        Files.writeString(out.toPath(), "part");
+                        return CutResult.success(tempSrc.toString(), out.getAbsolutePath(),
+                                inv.getArgument(2), inv.getArgument(3), 10L, 4L);
+                    });
+            when(videoConcat.concat(anyList(), any(File.class)))
+                    .thenAnswer(inv -> {
+                        File out = inv.getArgument(1);
+                        Files.writeString(out.toPath(), "merged");
+                        return ConcatResult.success(List.of("p1", "p2"), out.getAbsolutePath(), 20L, 6L);
+                    });
+
+            Map<String, Object> result = service.exportHighlightReel(42L, "my_reel.mp4");
+
+            Assertions.assertEquals("EXPORTED", result.get("status"));
+            Assertions.assertEquals(2, result.get("clipCount"));
+            Assertions.assertEquals(30.0, (Double) result.get("totalDurationSec"), 0.01);
+            verify(videoCutter, times(2)).cut(any(File.class), any(File.class), anyDouble(), anyDouble());
+            verify(videoConcat, times(1)).concat(anyList(), any(File.class));
+
+            Object outPathObj = result.get("outputPath");
+            if (outPathObj != null) {
+                Files.deleteIfExists(Path.of(String.valueOf(outPathObj)));
+            }
+        } finally {
+            Files.deleteIfExists(tempSrc);
+        }
     }
 }

@@ -6,17 +6,25 @@ import com.autocut.entity.VideoHighlightEntity;
 import com.autocut.repository.TranscriptRepository;
 import com.autocut.repository.VideoHighlightRepository;
 import com.autocut.repository.VideoRepository;
+import com.autocut.video.ConcatResult;
+import com.autocut.video.CutResult;
+import com.autocut.video.SafePaths;
+import com.autocut.video.VideoConcat;
+import com.autocut.video.VideoCutter;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,6 +41,8 @@ public class HighlightService {
     private final TranscriptRepository transcriptRepository;
     private final ConfigService configService;
     private final ObjectMapper objectMapper;
+    private final VideoCutter videoCutter;
+    private final VideoConcat videoConcat;
 
     public HighlightService(
             VideoHighlightRepository videoHighlightRepository,
@@ -40,11 +50,25 @@ public class HighlightService {
             TranscriptRepository transcriptRepository,
             ConfigService configService,
             ObjectMapper objectMapper) {
+        this(videoHighlightRepository, videoRepository, transcriptRepository, configService, objectMapper, null, null);
+    }
+
+    @Autowired
+    public HighlightService(
+            VideoHighlightRepository videoHighlightRepository,
+            VideoRepository videoRepository,
+            TranscriptRepository transcriptRepository,
+            ConfigService configService,
+            ObjectMapper objectMapper,
+            VideoCutter videoCutter,
+            VideoConcat videoConcat) {
         this.videoHighlightRepository = videoHighlightRepository;
         this.videoRepository = videoRepository;
         this.transcriptRepository = transcriptRepository;
         this.configService = configService;
         this.objectMapper = objectMapper;
+        this.videoCutter = videoCutter;
+        this.videoConcat = videoConcat;
     }
 
     public static class HighlightApiException extends RuntimeException {
@@ -213,6 +237,134 @@ public class HighlightService {
                 .orElseThrow(() -> new HighlightApiException(
                         HttpStatus.NOT_FOUND, "HIGHLIGHT_NOT_FOUND", "Không tìm thấy Highlight id=" + highlightId));
         videoHighlightRepository.delete(entity);
+    }
+
+    public Map<String, Object> exportHighlightReel(Long videoId, String outputFileName) {
+        VideoEntity video = videoRepository.findById(videoId)
+                .orElseThrow(() -> new HighlightApiException(
+                        HttpStatus.NOT_FOUND, "VIDEO_NOT_FOUND", "Không tìm thấy video id=" + videoId));
+
+        List<VideoHighlightEntity> selected =
+                videoHighlightRepository.findByVideoIdAndSelectedTrueOrderByStartSecAsc(videoId);
+        if (selected == null || selected.isEmpty()) {
+            throw new HighlightApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "NO_HIGHLIGHTS_SELECTED",
+                    "Chưa có đoạn Highlight nào được chọn để xuất.");
+        }
+
+        Path sourcePath = resolveSourceVideoFile(video);
+        if (sourcePath == null) {
+            throw new HighlightApiException(
+                    HttpStatus.NOT_FOUND,
+                    "VIDEO_FILE_NOT_FOUND",
+                    "Không tìm thấy tệp video nguồn trên máy chủ để cắt Highlight.");
+        }
+        if (videoCutter == null || videoConcat == null) {
+            throw new HighlightApiException(
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                    "HIGHLIGHT_EXPORT_UNAVAILABLE",
+                    "Dịch vụ cắt/ghép video chưa sẵn sàng.");
+        }
+
+        String requestedName = (outputFileName == null || outputFileName.isBlank())
+                ? "highlight_reel.mp4"
+                : outputFileName.trim();
+        if (!requestedName.toLowerCase().endsWith(".mp4")) {
+            requestedName = requestedName + ".mp4";
+        }
+
+        Path exportDir = resolveProjectRoot().resolve("output").resolve("highlights").resolve(String.valueOf(videoId));
+        Path finalOutput = SafePaths.resolveWithin(exportDir, requestedName);
+
+        Path tempDir = null;
+        try {
+            Files.createDirectories(exportDir);
+            tempDir = Files.createTempDirectory("autocut_hl_export_");
+
+            List<File> cutParts = new ArrayList<>();
+            double totalDurationSec = 0.0;
+            for (int i = 0; i < selected.size(); i++) {
+                VideoHighlightEntity hl = selected.get(i);
+                Path partPath = tempDir.resolve(String.format("part_%02d.mp4", i + 1));
+                CutResult cutRes = videoCutter.cut(
+                        sourcePath.toFile(), partPath.toFile(), hl.getStartSec(), hl.getEndSec());
+                if (cutRes == null || !cutRes.success() || !Files.exists(partPath)) {
+                    String err = cutRes != null ? cutRes.errorMessage() : "Không rõ nguyên nhân";
+                    throw new HighlightApiException(
+                            HttpStatus.INTERNAL_SERVER_ERROR,
+                            "HIGHLIGHT_EXPORT_FAILED",
+                            "Cắt đoạn Highlight thất bại: " + err);
+                }
+                cutParts.add(partPath.toFile());
+                totalDurationSec += Math.max(0.0, hl.getEndSec() - hl.getStartSec());
+            }
+
+            if (cutParts.size() == 1) {
+                Files.copy(cutParts.get(0).toPath(), finalOutput, StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                ConcatResult concatRes = videoConcat.concat(cutParts, finalOutput.toFile());
+                if (concatRes == null || !concatRes.success() || !Files.exists(finalOutput)) {
+                    String err = concatRes != null ? concatRes.errorMessage() : "Không rõ nguyên nhân";
+                    throw new HighlightApiException(
+                            HttpStatus.INTERNAL_SERVER_ERROR,
+                            "HIGHLIGHT_EXPORT_FAILED",
+                            "Ghép video Highlight thất bại: " + err);
+                }
+            }
+
+            long sizeBytes = Files.size(finalOutput);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("status", "EXPORTED");
+            result.put("videoId", videoId);
+            result.put("clipCount", cutParts.size());
+            result.put("totalDurationSec", Math.round(totalDurationSec * 100.0) / 100.0);
+            result.put("fileName", finalOutput.getFileName().toString());
+            result.put("outputPath", finalOutput.toAbsolutePath().toString());
+            result.put("fileSizeBytes", sizeBytes);
+            return result;
+        } catch (HighlightApiException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            throw new HighlightApiException(
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                    "HIGHLIGHT_EXPORT_FAILED",
+                    "Lỗi ghi tệp Highlight Reel: " + ex.getMessage());
+        } finally {
+            if (tempDir != null) {
+                try (var walk = Files.walk(tempDir)) {
+                    walk.sorted(java.util.Comparator.reverseOrder())
+                            .map(Path::toFile)
+                            .forEach(File::delete);
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private Path resolveSourceVideoFile(VideoEntity video) {
+        if (video.getFilePath() != null && !video.getFilePath().isBlank()) {
+            Path direct = Path.of(video.getFilePath());
+            if (Files.isRegularFile(direct)) {
+                return direct;
+            }
+        }
+        Path root = resolveProjectRoot();
+        List<Path> uploadDirs = List.of(root.resolve("uploads"), root.resolve("backend").resolve("uploads"));
+        String hash = video.getSha256Hash();
+        String fileName = video.getFileName();
+        for (Path dir : uploadDirs) {
+            if (!Files.isDirectory(dir)) continue;
+            if (hash != null && !hash.isBlank() && fileName != null && !fileName.isBlank()) {
+                Path byHashAndName = dir.resolve(hash + "_" + fileName);
+                if (Files.isRegularFile(byHashAndName)) return byHashAndName;
+            }
+            if (fileName != null && !fileName.isBlank()) {
+                Path byName = dir.resolve(fileName);
+                if (Files.isRegularFile(byName)) return byName;
+            }
+        }
+        return null;
     }
 
     protected List<Map<String, Object>> invokePythonHighlightCli(

@@ -105,6 +105,18 @@ public class HighlightController {
         return ResponseEntity.ok(Map.of("status", "DELETED", "id", highlightId));
     }
 
+    @PostMapping("/export")
+    public ResponseEntity<Map<String, Object>> export(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("videoId") Long videoId,
+            @RequestBody(required = false) Map<String, Object> body) {
+        accessService.require(principal, videoId, Permission.EDIT);
+        String outputName = body != null && body.get("outputName") != null
+                ? String.valueOf(body.get("outputName"))
+                : "highlight_reel.mp4";
+        return ResponseEntity.ok(highlightService.exportHighlightReel(videoId, outputName));
+    }
+
     private static Map<String, Object> toDto(VideoHighlightEntity entity) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", entity.getId());

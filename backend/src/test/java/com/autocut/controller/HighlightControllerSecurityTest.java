@@ -62,6 +62,8 @@ class HighlightControllerSecurityTest {
                 () -> controller.patch(viewer, 42L, 10L, Map.of("selected", false)));
         Assertions.assertThrows(AuthException.class,
                 () -> controller.delete(viewer, 42L, 10L));
+        Assertions.assertThrows(AuthException.class,
+                () -> controller.export(viewer, 42L, Map.of("outputName", "reel.mp4")));
 
         verifyNoInteractions(highlightService);
     }
